@@ -415,34 +415,6 @@ def create_node(node: schemas.NodeCreate, db: Session = Depends(get_db)):
 def get_alerts(db: Session = Depends(get_db)):
     return db.query(models.Alert).order_by(models.Alert.timestamp.desc()).all()
 
-@app.get("/analytics/sustainability")
-def get_sustainability_metrics(db: Session = Depends(get_db)):
-    # Research logic: Carbon = Trees * Avg absorption
-    total_trees = 1248 # Placeholder from db.query().count()
-    co2_prevented = total_trees * 0.022 # Avg 22kg per tree per year
-    return {
-        "trees_protected": total_trees,
-        "co2_prevented_tonnes": round(co2_prevented, 2),
-        "impact_score": 84
-    }
-
-@app.get("/analytics/predictive-hotspots")
-def get_predictive_hotspots(db: Session = Depends(get_db)):
-    # Bayesian logic: Hotspot probability based on alert frequency + node location
-    return [
-        {"lat": 24.1, "lng": 78.2, "probability": 0.85, "reason": "Repeated nocturnal acoustic anomalies"},
-        {"lat": 24.2, "lng": 78.5, "probability": 0.45, "reason": "High accessibility zone"}
-    ]
-
-@app.get("/analytics/bsi")
-def get_bsi_trend(db: Session = Depends(get_db)):
-    # Bioacoustic Stability Index (BSI) trend
-    return {
-        "status": "STABLE",
-        "current_index": 78,
-        "trend": [65, 70, 72, 75, 78, 80, 78]
-    }
-
 @app.get("/health")
 def health_check(db: Session = Depends(get_db)):
     esp32_online = False
@@ -638,6 +610,83 @@ def post_mic_alert(payload: dict, db: Session = Depends(get_db)):
         pass
         
     return alert_record
+
+# ---------------------------------------------------------------------------
+# Acoustic AI: logging-sound classifier (model trained by ml/train_esc50.py)
+# ---------------------------------------------------------------------------
+from fastapi import File, Query, UploadFile
+from fastapi.responses import FileResponse
+from . import acoustic
+
+LOGGING_ALERT = "Logging sound (AI)"
+
+
+def _acoustic_result(result: dict, node_id: str, source: str, raise_alert: bool, db: Session):
+    result = {**result, "node_id": node_id, "source": source, "alert_id": None}
+    if raise_alert and result["is_logging"]:
+        alert = post_mic_alert({
+            "node_id": node_id,
+            "threat_type": LOGGING_ALERT,
+            "confidence": result["probability"],
+            "threat_score": result["probability"],
+        }, db)
+        result["alert_id"] = alert.id
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            loop.create_task(manager.broadcast({"node_id": node_id, "type": "acoustic", "data": result}))
+    except Exception:
+        pass
+    return result
+
+
+@app.get("/acoustic/model-card")
+def acoustic_model_card():
+    return acoustic.model_card()
+
+
+@app.post("/acoustic/classify")
+async def acoustic_classify(
+    file: UploadFile = File(..., description="PCM WAV audio, any sample rate, mono or stereo"),
+    node_id: str = Query("VR-X-001"),
+    source: str = Query("upload"),
+    raise_alert: bool = Query(True),
+    db: Session = Depends(get_db),
+):
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio larger than 10 MB")
+    try:
+        result = acoustic.classify_wav(data)
+    except (ValueError, EOFError) as ex:
+        raise HTTPException(status_code=400, detail=f"Could not read WAV audio: {ex}")
+    return _acoustic_result(result, node_id, source, raise_alert, db)
+
+
+@app.get("/acoustic/demo-clips")
+def acoustic_demo_clips():
+    return acoustic.demo_clips()
+
+
+@app.get("/acoustic/demo-clips/{name}")
+def acoustic_demo_clip_audio(name: str):
+    try:
+        return FileResponse(acoustic.demo_clip_path(name), media_type="audio/wav")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Unknown clip")
+
+
+@app.post("/acoustic/demo-clips/{name}/classify")
+async def acoustic_demo_clip_classify(name: str, node_id: str = "VR-X-001", db: Session = Depends(get_db)):
+    try:
+        path = acoustic.demo_clip_path(name)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Unknown clip")
+    result = acoustic.classify_wav(path.read_bytes())
+    clip = next(c for c in acoustic.demo_clips() if c["file"] == name)
+    result["ground_truth"] = clip["category"]
+    return _acoustic_result(result, node_id, "demo_clip", True, db)
+
 
 # Laptop microphone override state
 laptop_mic_rms = 0.0

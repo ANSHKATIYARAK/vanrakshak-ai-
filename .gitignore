@@ -24,3 +24,8 @@
 # Operating System Files
 .DS_Store
 Thumbs.db
+
+# ML feature cache and training logs
+ml/.feature_cache.npz
+ml/.segment_cache.npz
+ml_train.log

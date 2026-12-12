@@ -39,6 +39,7 @@ import {
   Area 
 } from 'recharts';
 import WorldMap from '@/components/map/WorldMap';
+import AcousticAIPanel, { AcousticResult } from '@/components/ui/AcousticAIPanel';
 import { audioEngine } from '@/lib/audio-engine';
 
 type TabType = 'operations' | 'ranger' | 'health' | 'acoustic' | 'timeline';
@@ -60,8 +61,22 @@ interface TestItem {
   confidence: number;
 }
 
+// Plain-language reason for each rule-based alert (thresholds match backend/app/main.py).
+const RULE_TEXT: Record<string, string> = {
+  "Tilt anomaly": "Trunk tilt exceeded 15\u00b0, a possible falling or cut tree.",
+  "High vibration": "Trunk vibration exceeded the configured limit (30), consistent with cutting or tampering.",
+  "Acoustic anomaly": "Sound level (RMS) exceeded 500, a loud noise near the node. Check the AI acoustic result.",
+  "Low battery": "Node battery below 3.4 V.",
+  "Node offline": "No telemetry received from the node.",
+};
+
 export default function CommandCenter() {
   const [activeTab, setActiveTab] = useState<TabType>('operations');
+  // Deep link: open a tab directly with #operations, #ranger, #health, #acoustic or #timeline
+  useEffect(() => {
+    const h = window.location.hash.slice(1) as TabType;
+    if (['operations', 'ranger', 'health', 'acoustic', 'timeline'].includes(h)) setActiveTab(h);
+  }, []);
   const [data, setData] = useState<any>(null);
 
   // Dynamic host helper for backend communication
@@ -82,13 +97,13 @@ export default function CommandCenter() {
   // --- Laptop Microphone State ---
   const [micActive, setMicActive] = useState(false);
   const [audioFeatures, setAudioFeatures] = useState({ rms: 0, peak: 0, centroid: 0, flatness: 0 });
-  const [audioClassifications, setAudioClassifications] = useState<any[]>([
-    { name: 'Ambient sound', confidence: 100 },
-    { name: 'Periodic high-frequency noise', confidence: 0 },
-    { name: 'Impact event', confidence: 0 },
-    { name: 'Vehicle-like pattern', confidence: 0 },
-    { name: 'Silence', confidence: 0 }
-  ]);
+  const [liveAcoustic, setLiveAcoustic] = useState<AcousticResult | null>(null);
+  const pcmRingRef = useRef<Float32Array | null>(null);
+  const pcmPosRef = useRef(0);
+  const pcmFilledRef = useRef(0);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const classifyTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const activeTestSuiteRef = useRef({ active: false, index: -1 });
   const [micThresholds, setMicThresholds] = useState({ yellow: 70, orange: 85, red: 95 });
 
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -104,6 +119,9 @@ export default function CommandCenter() {
   // --- Sensor Health Lab State ---
   const [activeTestSuite, setActiveTestSuite] = useState<boolean>(false);
   const [activeTestIndex, setActiveTestIndex] = useState<number>(-1);
+  useEffect(() => {
+    activeTestSuiteRef.current = { active: activeTestSuite, index: activeTestIndex };
+  }, [activeTestSuite, activeTestIndex]);
   const [testSuiteResults, setTestSuiteResults] = useState<Record<TestId, TestItem>>({
     mpu_stationary: { id: 'mpu_stationary', name: 'MPU6050 Stationary', desc: 'Verify sensor tilt is stable and variation < 2°.', expected: 'Tilt Stable', status: 'idle', confidence: 0 },
     mpu_tilt: { id: 'mpu_tilt', name: 'MPU6050 Rotate 90°', desc: 'Detect acceleration axis shift on board rotation.', expected: 'Axis Swap Detected', status: 'idle', confidence: 0 },
@@ -117,7 +135,7 @@ export default function CommandCenter() {
     esp_freshness: { id: 'esp_freshness', name: 'ESP32 Packet Freshness', desc: 'Verify latency delay is within safe threshold.', expected: 'Latency < 1.5s', status: 'idle', confidence: 0 },
     laptop_silence: { id: 'laptop_silence', name: 'Laptop Mic Silence', desc: 'Verify browser audio captures zero volume.', expected: 'Browser RMS < 0.005', status: 'idle', confidence: 0 },
     laptop_clap: { id: 'laptop_clap', name: 'Laptop Mic Clap', desc: 'Verify browser audio captures spike event.', expected: 'Browser Peak > 0.6', status: 'idle', confidence: 0 },
-    laptop_chainsaw: { id: 'laptop_chainsaw', name: 'AI Acoustic Anomaly', desc: 'Verify AI assistant detects periodic high-freq noise.', expected: 'Periodic Pattern > 85%', status: 'idle', confidence: 0 },
+    laptop_chainsaw: { id: 'laptop_chainsaw', name: 'AI Logging-Sound Detector', desc: 'Play a chainsaw recording near the laptop; the trained model must detect it.', expected: 'Model probability > 50%', status: 'idle', confidence: 0 },
     laptop_voice: { id: 'laptop_voice', name: 'Laptop Mic Voice', desc: 'Verify browser audio registers speech formants.', expected: 'Vocal Frequency peaks', status: 'idle', confidence: 0 }
   });
 
@@ -403,6 +421,29 @@ export default function CommandCenter() {
         micStreamRef.current = stream;
         const source = audioCtx.createMediaStreamSource(stream);
         source.connect(analyser);
+
+        // Keep the last 5 s of raw audio for the trained classifier.
+        pcmRingRef.current = new Float32Array(Math.round(audioCtx.sampleRate * 5));
+        pcmPosRef.current = 0;
+        pcmFilledRef.current = 0;
+        const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+        proc.onaudioprocess = (e) => {
+          const input = e.inputBuffer.getChannelData(0);
+          const ring = pcmRingRef.current;
+          if (!ring) return;
+          for (let i = 0; i < input.length; i++) {
+            ring[pcmPosRef.current] = input[i];
+            pcmPosRef.current = (pcmPosRef.current + 1) % ring.length;
+          }
+          pcmFilledRef.current = Math.min(ring.length, pcmFilledRef.current + input.length);
+        };
+        source.connect(proc);
+        const mute = audioCtx.createGain();
+        mute.gain.value = 0;
+        proc.connect(mute);
+        mute.connect(audioCtx.destination);
+        processorRef.current = proc;
+        classifyTimerRef.current = setInterval(sendAudioWindow, 2500);
       } catch (err: any) {
         console.warn('Microphone access denied or unavailable, running in Synthesizer-only mode:', err);
         alert(`Microphone Error: ${err.message || err}. Running in Synthesizer-only mode. Please allow microphone access or use localhost instead of the IP address.`);
@@ -418,6 +459,16 @@ export default function CommandCenter() {
   };
 
   const stopLaptopMic = () => {
+    if (classifyTimerRef.current) {
+      clearInterval(classifyTimerRef.current);
+      classifyTimerRef.current = null;
+    }
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current.onaudioprocess = null;
+      processorRef.current = null;
+    }
+    pcmRingRef.current = null;
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
@@ -434,13 +485,7 @@ export default function CommandCenter() {
     micActiveRef.current = false;
     setMicActive(false);
     setAudioFeatures({ rms: 0, peak: 0, centroid: 0, flatness: 0 });
-    setAudioClassifications([
-      { name: 'Ambient sound', confidence: 100 },
-      { name: 'Periodic high-frequency noise', confidence: 0 },
-      { name: 'Impact event', confidence: 0 },
-      { name: 'Vehicle-like pattern', confidence: 0 },
-      { name: 'Silence', confidence: 0 }
-    ]);
+    setLiveAcoustic(null);
   };
 
   const runAudioAnalysis = () => {
@@ -511,95 +556,65 @@ export default function CommandCenter() {
     animationFrameRef.current = requestAnimationFrame(analyze);
   };
 
-  const classifyAcoustics = (rms: number, peak: number, centroid: number, flatness: number) => {
-    let confSilence = 0;
-    let confChainsaw = 0; // Periodic high-frequency noise
-    let confAxe = 0; // Impact event
-    let confVehicle = 0; // Vehicle-like pattern
-    let confAmbient = 0;
-
-    // A. Silence
-    if (rms < 0.005) {
-      confSilence = 100;
-    } else {
-      confSilence = Math.max(0, Math.round(10 - rms * 1000));
-    }
-
-    // B. Impact Event (Sharp transient spike, high peak-to-RMS)
-    const peakToRms = rms > 0 ? peak / rms : 0;
-    if (rms > 0.04 && peakToRms > 3.8 && peak > 0.4) {
-      confAxe = Math.min(100, Math.round(peakToRms * 15));
-    }
-
-    // C. Periodic High-Frequency Noise (Buzzing/High Flatness/High Centroid)
-    if (rms > 0.03 && centroid > 1200 && centroid < 4000 && flatness > 0.15) {
-      confChainsaw = Math.min(100, Math.round(rms * 400 + flatness * 80));
-    }
-
-    // D. Vehicle-like Pattern (Low-frequency Hum/Low Centroid)
-    if (rms > 0.02 && centroid > 50 && centroid < 400) {
-      confVehicle = Math.min(100, Math.round(rms * 500 + (1 - flatness) * 40));
-    }
-
-    // E. Ambient Sound (Fallback when nothing else registers)
-    confAmbient = Math.max(0, 100 - (confSilence + confChainsaw + confAxe + confVehicle));
-
-    // Normalize
-    const classes = [
-      { name: 'Silence', confidence: confSilence },
-      { name: 'Impact event', confidence: confAxe },
-      { name: 'Periodic high-frequency noise', confidence: confChainsaw },
-      { name: 'Vehicle-like pattern', confidence: confVehicle },
-      { name: 'Ambient sound', confidence: confAmbient }
-    ].sort((a, b) => b.confidence - a.confidence);
-
-    setAudioClassifications(classes);
-
-    // AI Health lab tests verification
+  // Hardware lab checks that only need signal level (the logging-sound
+  // decision itself comes from the trained model, see sendAudioWindow).
+  const classifyAcoustics = (rms: number, peak: number, centroid: number, _flatness: number) => {
     if (activeTestSuite && activeTestIndex !== -1) {
       const testList = Object.keys(testSuiteResults) as TestId[];
       const activeTestId = testList[activeTestIndex];
-      
       if (activeTestId === 'laptop_silence' && rms < 0.006) {
-        updateTestStatus('laptop_silence', 'pass', 99);
+        updateTestStatus('laptop_silence', 'pass', 100);
         advanceTestSuite();
       } else if (activeTestId === 'laptop_clap' && peak > 0.6) {
-        updateTestStatus('laptop_clap', 'pass', 98);
-        advanceTestSuite();
-      } else if (activeTestId === 'laptop_chainsaw' && confChainsaw > 80) {
-        updateTestStatus('laptop_chainsaw', 'pass', 92);
+        updateTestStatus('laptop_clap', 'pass', 100);
         advanceTestSuite();
       } else if (activeTestId === 'laptop_voice' && rms > 0.02 && centroid > 500 && centroid < 1200) {
-        updateTestStatus('laptop_voice', 'pass', 90);
+        updateTestStatus('laptop_voice', 'pass', 100);
         advanceTestSuite();
       }
     }
+  };
 
-    // Alert Engine integration - throttle alert posting to once every 6 seconds
-    const now = Date.now();
-    if (now - lastAlertTimeRef.current > 6000) {
-      const topClass = classes[0];
-      
-      // Map descriptive anomalies to alert categories
-      if (topClass.confidence >= micThresholds.yellow) {
-        let threatType = '';
-        let score = topClass.confidence / 100;
-        
-        if (topClass.name === 'Periodic high-frequency noise') {
-          threatType = 'Acoustic anomaly'; // chainsaw
-        } else if (topClass.name === 'Impact event') {
-          threatType = 'Acoustic anomaly'; // axe strike
-        } else if (topClass.name === 'Vehicle-like pattern') {
-          threatType = 'Acoustic anomaly'; // vehicle
-        } else if (topClass.name === 'Ambient sound' && rms > 0.025) {
-          threatType = 'Acoustic anomaly'; // loud speech/noise/encroachment
-        }
+  // --- Trained-model classification of the live microphone ---
+  const encodeWav = (samples: Float32Array, sampleRate: number) => {
+    const buf = new ArrayBuffer(44 + samples.length * 2);
+    const v = new DataView(buf);
+    const w = (o: number, str: string) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const x = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  };
 
-        if (threatType) {
-          lastAlertTimeRef.current = now;
-          postMicAlert(threatType, score);
+  const sendAudioWindow = async () => {
+    const ring = pcmRingRef.current;
+    const ctx = audioContextRef.current;
+    if (!ring || !ctx || pcmFilledRef.current < ring.length) return;
+    const pos = pcmPosRef.current;
+    const ordered = new Float32Array(ring.length);
+    ordered.set(ring.subarray(pos));
+    ordered.set(ring.subarray(0, pos), ring.length - pos);
+    const form = new FormData();
+    form.append('file', encodeWav(ordered, ctx.sampleRate), 'mic.wav');
+    try {
+      const res = await fetch(getBackendUrl('/acoustic/classify?node_id=VR-X-001&source=laptop_mic'), { method: 'POST', body: form });
+      if (!res.ok) return;
+      const r: AcousticResult = await res.json();
+      setLiveAcoustic(r);
+      if (activeTestSuiteRef.current.active && r.is_logging) {
+        const testList = Object.keys(testSuiteResults) as TestId[];
+        if (testList[activeTestSuiteRef.current.index] === 'laptop_chainsaw') {
+          updateTestStatus('laptop_chainsaw', 'pass', Math.round(r.probability * 100));
+          advanceTestSuite();
         }
       }
+    } catch (err) {
+      console.error('Acoustic classification failed:', err);
     }
   };
 
@@ -653,187 +668,6 @@ export default function CommandCenter() {
       });
     } catch (err) {
       console.error('Failed to send mic telemetry:', err);
-    }
-  };
-
-  // --- Sound Synthesizer for Demo Actions ---
-  const playSynthesizedSound = async (soundType: 'chainsaw' | 'axe' | 'vehicle' | 'voice' | 'ambient' | 'silence') => {
-    try {
-      if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-        await startLaptopMic();
-      }
-      const ctx = audioContextRef.current;
-      if (!ctx || ctx.state === 'closed') {
-        console.warn('AudioContext is unavailable or closed.');
-        return;
-      }
-      const now = ctx.currentTime;
-      
-      // Create master gain node
-      const demoGain = ctx.createGain();
-      demoGain.gain.setValueAtTime(0.4, now);
-      demoGain.connect(ctx.destination);
-      
-      // Route internally to analyser so it displays on the dashboard/lab tests instantly
-      if (analyserRef.current) {
-        demoGain.connect(analyserRef.current);
-      }
-
-      if (soundType === 'chainsaw') {
-        // Chainsaw: Square oscillator (80Hz) + Sawtooth oscillator (160Hz) + crackle noise
-        const osc1 = ctx.createOscillator();
-        const osc2 = ctx.createOscillator();
-        const noise = ctx.createBufferSource();
-        
-        osc1.type = 'square';
-        osc1.frequency.setValueAtTime(85, now);
-        
-        osc2.type = 'sawtooth';
-        osc2.frequency.setValueAtTime(170, now);
-        
-        // Noise buffer for mechanical crackle
-        const bufferSize = ctx.sampleRate * 2;
-        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-        const dataArr = buffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
-          dataArr[i] = Math.random() * 2 - 1;
-        }
-        noise.buffer = buffer;
-        noise.loop = true;
-
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(800, now);
-        filter.Q.setValueAtTime(1.0, now);
-
-        const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.12, now);
-
-        osc1.connect(filter);
-        osc2.connect(filter);
-        noise.connect(noiseGain);
-        noiseGain.connect(filter);
-        filter.connect(demoGain);
-
-        osc1.start(now);
-        osc2.start(now);
-        noise.start(now);
-
-        osc1.stop(now + 4);
-        osc2.stop(now + 4);
-        noise.stop(now + 4);
-
-      } else if (soundType === 'axe') {
-        // Axe Strike: High frequency metallic bell + low pitch impact wood thud
-        const oscBell = ctx.createOscillator();
-        const thud = ctx.createOscillator();
-        
-        oscBell.type = 'sine';
-        oscBell.frequency.setValueAtTime(950, now);
-        
-        thud.type = 'triangle';
-        thud.frequency.setValueAtTime(120, now);
-        thud.frequency.exponentialRampToValueAtTime(40, now + 0.15);
-
-        const bellGain = ctx.createGain();
-        bellGain.gain.setValueAtTime(0.6, now);
-        bellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-
-        const thudGain = ctx.createGain();
-        thudGain.gain.setValueAtTime(0.8, now);
-        thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-
-        oscBell.connect(bellGain);
-        bellGain.connect(demoGain);
-        
-        thud.connect(thudGain);
-        thudGain.connect(demoGain);
-
-        oscBell.start(now);
-        thud.start(now);
-
-        oscBell.stop(now + 0.3);
-        thud.stop(now + 0.3);
-
-      } else if (soundType === 'vehicle') {
-        // Vehicle: Low frequency rumble
-        const engineOsc = ctx.createOscillator();
-        engineOsc.type = 'sawtooth';
-        engineOsc.frequency.setValueAtTime(55, now);
-
-        const lpf = ctx.createBiquadFilter();
-        lpf.type = 'lowpass';
-        lpf.frequency.setValueAtTime(120, now);
-
-        engineOsc.connect(lpf);
-        lpf.connect(demoGain);
-
-        engineOsc.start(now);
-        engineOsc.stop(now + 4);
-
-      } else if (soundType === 'voice') {
-        // Voice: formant filter sweep over sawtooth wave
-        const voiceOsc = ctx.createOscillator();
-        voiceOsc.type = 'sawtooth';
-        voiceOsc.frequency.setValueAtTime(150, now);
-
-        const formant = ctx.createBiquadFilter();
-        formant.type = 'bandpass';
-        formant.frequency.setValueAtTime(700, now);
-        formant.frequency.exponentialRampToValueAtTime(1200, now + 1.0);
-        formant.frequency.exponentialRampToValueAtTime(600, now + 2.0);
-
-        voiceOsc.connect(formant);
-        formant.connect(demoGain);
-
-        voiceOsc.start(now);
-        voiceOsc.stop(now + 3);
-      }
-    } catch (err) {
-      console.error('Synthesizer sound playback failed:', err);
-    }
-  };
-
-  // Direct injection helper for laptop classifications
-  const injectLaptopClassification = (name: string, conf: number) => {
-    const classes = [
-      { name: 'Silence', confidence: name === 'Silence' ? conf : 0 },
-      { name: 'Impact event', confidence: name === 'Impact event' ? conf : 0 },
-      { name: 'Periodic high-frequency noise', confidence: name === 'Periodic high-frequency noise' ? conf : 0 },
-      { name: 'Vehicle-like pattern', confidence: name === 'Vehicle-like pattern' ? conf : 0 },
-      { name: 'Ambient sound', confidence: name === 'Ambient sound' ? conf : 100 - conf }
-    ].sort((a, b) => b.confidence - a.confidence);
-
-    setAudioClassifications(classes);
-
-    // AI Health lab tests verification
-    if (activeTestSuite && activeTestIndex !== -1) {
-      const testList = Object.keys(testSuiteResults) as TestId[];
-      const activeTestId = testList[activeTestIndex];
-      if (activeTestId === 'laptop_silence' && name === 'Silence') {
-        updateTestStatus('laptop_silence', 'pass', conf);
-        advanceTestSuite();
-      } else if (activeTestId === 'laptop_clap' && name === 'Impact event') {
-        updateTestStatus('laptop_clap', 'pass', conf);
-        advanceTestSuite();
-      } else if (activeTestId === 'laptop_chainsaw' && name === 'Periodic high-frequency noise') {
-        updateTestStatus('laptop_chainsaw', 'pass', conf);
-        advanceTestSuite();
-      } else if (activeTestId === 'laptop_voice' && name === 'Voice-like') {
-        updateTestStatus('laptop_voice', 'pass', conf);
-        advanceTestSuite();
-      }
-    }
-
-    if (conf >= micThresholds.yellow) {
-      let threatType = '';
-      if (name === 'Periodic high-frequency noise') threatType = 'Acoustic anomaly';
-      else if (name === 'Impact event') threatType = 'Acoustic anomaly';
-      else if (name === 'Vehicle-like pattern') threatType = 'Acoustic anomaly';
-
-      if (threatType) {
-        postMicAlert(threatType, conf / 100);
-      }
     }
   };
 
@@ -1301,7 +1135,11 @@ export default function CommandCenter() {
                             </div>
                           </div>
                           <div className="bg-red-500/5 border border-red-500/10 p-2 rounded text-[11px] text-red-300 font-sans">
-                            <strong>Threat Score Engine Analysis:</strong> Active anomaly detected with {Math.round(alert.conf*100)}% decision confidence.
+                            {alert.type === "Logging sound (AI)" ? (
+                              <><strong>AI acoustic model:</strong> {Math.round(alert.conf*100)}% probability of a chainsaw / saw (model trained on real ESC-50 recordings).</>
+                            ) : (
+                              <><strong>Rule triggered:</strong> {RULE_TEXT[alert.type] ?? "Sensor reading outside its configured limit."}</>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -1639,82 +1477,7 @@ export default function CommandCenter() {
                     </div>
                   </div>
 
-                  {/* Heuristic Classification Results */}
-                  <div className="bg-[#0A0E12] border border-white/10 rounded-lg p-5 flex flex-col gap-4 shadow-xl">
-                    <h2 className="text-sm font-bold uppercase tracking-widest text-cyan-400 border-b border-white/5 pb-2">
-                      AI Acoustic Pattern Engine
-                    </h2>
-                    <div className="space-y-4">
-                      {audioClassifications.map((item, idx) => (
-                        <div key={idx} className="space-y-1">
-                          <div className="flex justify-between text-[11px]">
-                            <span className="font-bold text-white/80 uppercase">{item.name}</span>
-                            <span className="font-mono text-cyan-400 font-bold">{item.confidence}%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
-                            <div 
-                              className="h-full bg-cyan-400 transition-all duration-300"
-                              style={{ width: `${item.confidence}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Synthesized Sound Trigger Panel */}
-                  <div className="bg-[#0A0E12] border border-white/10 rounded-lg p-5 flex flex-col gap-3 shadow-xl">
-                    <h2 className="text-sm font-bold uppercase tracking-widest text-cyan-400 border-b border-white/5 pb-2">
-                      Demo Sound Synthesizer
-                    </h2>
-                    <span className="text-[10px] text-white/40 uppercase tracking-wider block">Synthesize audio signal locally</span>
-                    <div className="grid grid-cols-2 gap-2 text-[10px]">
-                      <button 
-                        disabled={!micActive}
-                        onClick={() => playSynthesizedSound('chainsaw')}
-                        className="border border-white/10 text-white font-bold p-2 rounded hover:bg-white/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed uppercase"
-                      >
-                        Periodic Noise (Chainsaw)
-                      </button>
-                      <button 
-                        disabled={!micActive}
-                        onClick={() => playSynthesizedSound('axe')}
-                        className="border border-white/10 text-white font-bold p-2 rounded hover:bg-white/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed uppercase"
-                      >
-                        Impact (Axe strike)
-                      </button>
-                      <button 
-                        disabled={!micActive}
-                        onClick={() => playSynthesizedSound('vehicle')}
-                        className="border border-white/10 text-white font-bold p-2 rounded hover:bg-white/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed uppercase"
-                      >
-                        Vehicle Hum
-                      </button>
-                      <button 
-                        disabled={!micActive}
-                        onClick={() => playSynthesizedSound('voice')}
-                        className="border border-white/10 text-white font-bold p-2 rounded hover:bg-white/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed uppercase"
-                      >
-                        Speech Formants
-                      </button>
-                    </div>
-
-                    <span className="text-[10px] text-white/40 uppercase tracking-wider block mt-2">Direct Signal Injection</span>
-                    <div className="grid grid-cols-2 gap-2 text-[10px]">
-                      <button 
-                        onClick={() => injectLaptopClassification('Periodic high-frequency noise', 96)}
-                        className="border border-red-500/20 text-red-400 font-bold p-2 rounded hover:bg-red-500/5 cursor-pointer uppercase"
-                      >
-                        Inject Chainsaw Alert
-                      </button>
-                      <button 
-                        onClick={() => injectLaptopClassification('Impact event', 88)}
-                        className="border border-orange-500/20 text-orange-400 font-bold p-2 rounded hover:bg-orange-500/5 cursor-pointer uppercase"
-                      >
-                        Inject Axe Strike Alert
-                      </button>
-                    </div>
-                  </div>
+                  <AcousticAIPanel backendUrl={getBackendUrl} micActive={micActive} liveResult={liveAcoustic} />
 
                 </div>
 

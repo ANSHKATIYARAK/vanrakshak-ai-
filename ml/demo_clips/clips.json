@@ -1,0 +1,126 @@
+{
+  "source": "ESC-50 fold 5 (not used to train the deployed model)",
+  "license": "CC BY-NC 3.0; original recordings from freesound.org, see ESC-50 meta/esc50.csv",
+  "clips": [
+    {
+      "file": "5-170338-A-41.wav",
+      "category": "chainsaw",
+      "is_logging": true,
+      "freesound_id": "170338"
+    },
+    {
+      "file": "5-170338-B-41.wav",
+      "category": "chainsaw",
+      "is_logging": true,
+      "freesound_id": "170338"
+    },
+    {
+      "file": "5-250258-A-49.wav",
+      "category": "hand_saw",
+      "is_logging": true,
+      "freesound_id": "250258"
+    },
+    {
+      "file": "5-253094-A-49.wav",
+      "category": "hand_saw",
+      "is_logging": true,
+      "freesound_id": "253094"
+    },
+    {
+      "file": "5-181766-A-10.wav",
+      "category": "rain",
+      "is_logging": false,
+      "freesound_id": "181766"
+    },
+    {
+      "file": "5-188655-A-10.wav",
+      "category": "rain",
+      "is_logging": false,
+      "freesound_id": "188655"
+    },
+    {
+      "file": "5-117773-A-16.wav",
+      "category": "wind",
+      "is_logging": false,
+      "freesound_id": "117773"
+    },
+    {
+      "file": "5-157204-A-16.wav",
+      "category": "wind",
+      "is_logging": false,
+      "freesound_id": "157204"
+    },
+    {
+      "file": "5-242490-A-14.wav",
+      "category": "chirping_birds",
+      "is_logging": false,
+      "freesound_id": "242490"
+    },
+    {
+      "file": "5-242491-A-14.wav",
+      "category": "chirping_birds",
+      "is_logging": false,
+      "freesound_id": "242491"
+    },
+    {
+      "file": "5-194932-A-7.wav",
+      "category": "insects",
+      "is_logging": false,
+      "freesound_id": "194932"
+    },
+    {
+      "file": "5-195517-A-7.wav",
+      "category": "insects",
+      "is_logging": false,
+      "freesound_id": "195517"
+    },
+    {
+      "file": "5-209992-A-44.wav",
+      "category": "engine",
+      "is_logging": false,
+      "freesound_id": "209992"
+    },
+    {
+      "file": "5-209992-B-44.wav",
+      "category": "engine",
+      "is_logging": false,
+      "freesound_id": "209992"
+    },
+    {
+      "file": "5-177957-A-40.wav",
+      "category": "helicopter",
+      "is_logging": false,
+      "freesound_id": "177957"
+    },
+    {
+      "file": "5-177957-B-40.wav",
+      "category": "helicopter",
+      "is_logging": false,
+      "freesound_id": "177957"
+    },
+    {
+      "file": "5-156999-A-19.wav",
+      "category": "thunderstorm",
+      "is_logging": false,
+      "freesound_id": "156999"
+    },
+    {
+      "file": "5-156999-B-19.wav",
+      "category": "thunderstorm",
+      "is_logging": false,
+      "freesound_id": "156999"
+    },
+    {
+      "file": "5-186924-A-12.wav",
+      "category": "crackling_fire",
+      "is_logging": false,
+      "freesound_id": "186924"
+    },
+    {
+      "file": "5-189212-A-12.wav",
+      "category": "crackling_fire",
+      "is_logging": false,
+      "freesound_id": "189212"
+    }
+  ]
+}

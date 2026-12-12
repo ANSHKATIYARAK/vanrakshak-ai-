@@ -1,9 +1,5 @@
-tensorflow
-librosa
-numpy
-scipy
-matplotlib
-edgeimpulse
-pandas
-scikit-learn
-tqdm
+# Training the logging-sound detector (ml/train_esc50.py)
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+joblib==1.6.0

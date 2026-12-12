@@ -1,11 +1,15 @@
-fastapi
-uvicorn
-sqlalchemy
-psycopg2-binary
-pydantic
-pydantic-settings
-python-dotenv
-paho-mqtt
-websockets
-asyncio
-pyserial
+fastapi==0.167.0
+uvicorn==0.56.0
+SQLAlchemy==2.1.10
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+python-multipart==0.0.34
+paho-mqtt==2.2.0
+websockets==17.4
+pyserial==3.5
+# Acoustic AI (logging-sound detector)
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+joblib==1.6.0

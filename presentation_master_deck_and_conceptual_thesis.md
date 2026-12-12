@@ -1,3 +1,5 @@
+> **Note (Dec 2026):** performance figures in this document (e.g. F1 0.94, 3.8% FPR, ±4.5 m localisation, 37% fewer false positives) were design targets and are **not** backed by an experiment in this repository. For measured results see the main README and `ml/models/model_card.json`.
+
 # VanRakshak-X: The Conceptual Thesis & Presentation Master Deck
 
 This document serves as the "Global Source for VanRakshak-X Content." It is designed to provide thousands of lines of descriptive, technical, and narrative material for a master-level presentation (PPT) and a comprehensive idea validation.

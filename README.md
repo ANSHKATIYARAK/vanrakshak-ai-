@@ -1,41 +1,78 @@
-# VanRakshak-X: Distributed Eco-Intelligence Infrastructure
-## Predictive Environmental Governance & Proactive Forest Protection
+# VanRakshak-X
 
-**VanRakshak-X** is an autonomous distributed eco-intelligence infrastructure designed for predictive forest protection using adaptive Edge AI and real-time environmental telemetry.
+**Sensor-based detection of illegal logging for forest departments.**
 
-## 🎙️ The 90-Second Visionary Pitch
-Forests are currently protected through reactive patrolling and delayed reporting. **VanRakshak-X** transforms forest protection into a real-time, predictive environmental intelligence infrastructure. By fusing distributed Edge AI, ecological anomaly analysis, and autonomous sustainability telemetry, we provide a smart governance platform that turns conservation into a measurable environmental asset.
+Illegal felling is usually discovered days later on patrol. VanRakshak-X puts low-cost sensor nodes (ESP32, accelerometer and microphone) on trees, raises an alert as soon as a node hears a chainsaw or saw or feels the trunk being cut, and explains each alert to forest officials.
 
-## 🔬 Research Abstract (IEEE Draft)
-Existing illegal logging detection systems rely primarily on isolated acoustic classification techniques, which often fail in high-noise tropical environments. **VanRakshak-X** introduces a context-aware distributed eco-intelligence framework that fuses adaptive multi-modal sensor telemetry (Acoustic, Seismic, Biomechanical) with **Bioacoustic Stability Analysis**. Our results demonstrate a **37% reduction in false positives** and a localization precision of **±4.5m** using time-difference-of-arrival (TDOA) gradients.
+![Command center](docs/screenshots/command_center.png)
 
-## 📊 Research Validation Benchmarks
-| Metric | VanRakshak-X | Traditional Baseline |
-| :--- | :--- | :--- |
-| Precision (F1) | **0.94** | 0.76 |
-| False Positive Rate | **3.8%** | 18.5% |
-| Detection Latency | **2.1s** | 12.4s |
+## What is real, and what is a prototype
 
-## 📁 Project Architecture
-- **/firmware**: Distributed Edge-AI source code (ESP32-S3).
-- **/backend**: Cloud Oracle (FastAPI + TDOA Localization).
-- **/dashboard**: Command Center (Next.js 14 + Digital Twin).
-- **/ml**: Research Validation & Model Pipeline.
-- **/docs**: IEEE Draft, Startup Plan, Patent Claims, and Governance Model.
+| Part | Status |
+|---|---|
+| **AI logging-sound detector** (AI Acoustic tab, `/acoustic/*` API) | **Real.** A trained model is evaluated on real field recordings. It classifies laptop-microphone audio live and offers "Test with real recordings" buttons that play clips it never trained on. |
+| Rule-based alerts (tilt, vibration, sound level, battery) | **Real rules** on node telemetry. Each alert states the rule that fired. |
+| ESP32 firmware, MQTT and serial ingestion, dashboard | Working code. It needs the hardware (or the "Presentation assistant" buttons) to produce telemetry. |
+| Map triangulation (TDOA) | **Placeholder.** `backend/app/localization.py` does not yet do real TDOA localisation. |
 
-## 🎭 Cinematic "War Room" Demo Flow
-1.  **Steady State**: Dashboard shows "Ecological Richness: 92%".
-2.  **Pre-Intrusion**: System detects "Ecological Silence" (Birds go quiet).
-3.  **Threat Start**: Chain-saw acoustic anomaly detected; Confidence 45%.
-4.  **Verification**: MPU6050 detects "Tree Stress" (Vibration + Tilt); Confidence escalates to 94%.
-5.  **Localization**: TDOA engine triangulates exact GPS coordinates.
-6.  **Action**: Dashboard pulses red; SMS alert issued; Drone dispatch button active.
+![AI acoustic tab](docs/screenshots/ai_acoustic.png)
 
-## ⚖️ Technical Highlights
-- **Ecological Silence Detection**: Pre-emptive intrusion detection via biodiversity signals.
-- **Biomechanical Digital Twin**: Real-time trunk stress and tilt tracking.
-- **Adaptive Thresholding**: Environment-resilient AI sensitivity.
-- **TDOA Localization**: Precise coordinate estimation in dense forest.
+## AI detector results (measured)
 
----
-*Transforming Environmental Conservation through Autonomous Intelligence.*
+The model is gradient boosting on 1-second audio segments. Its features are 133 log-mel, spectral and saw-stroke-rhythm values. A clip is scored from its three most suspicious seconds.
+
+It was evaluated with the **official 5-fold cross-validation of ESC-50**: 2,000 real 5-second recordings in 50 classes, including rain, wind, insects, birds, engines and helicopters. The alert threshold is chosen inside the training folds only.
+
+| Metric | Value |
+|---|---|
+| **Chainsaws detected** | **82.5%** |
+| Hand saws detected | 52.5% |
+| False-alarm rate on the 48 other sound classes | **2.3%** |
+| Precision / F1 (chainsaw + hand saw) | 0.55 / 0.61 |
+| Detection with heavy forest noise added (rain, wind, insects, birds) | 65% at 10 dB SNR, 47.5% at 0 dB |
+
+The most common false alarms are clapping, vacuum cleaners and footsteps. All results are in `ml/models/model_card.json` and are reproduced by `ml/train_esc50.py`.
+
+**Limitations, stated plainly:**
+- **ESC-50 has only 40 chainsaw and 40 hand-saw clips.** These are proof-of-concept numbers. A field deployment needs recordings from the actual forest and sensors, and the threshold should be tuned there.
+- **Earlier README figures were design targets with no experiment behind them:** F1 0.94, 3.8% false-positive rate, ±4.5 m localisation, 37% fewer false positives. The docs that repeat them (`docs/ieee_paper_draft.md`, `docs/authority_artifacts.md`, the PRDs and the deck notes) now carry a note saying so.
+
+## Run
+
+```bash
+# backend (Python 3.10+)
+cd backend
+python -m venv .venv && .venv/Scripts/pip install -r requirements.txt     # (Linux/macOS: .venv/bin/pip)
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+
+# dashboard (Node 18+)
+cd dashboard && npm install && npx next dev -p 3000
+```
+
+Open http://localhost:3000. Use `#acoustic` to go straight to the AI tab. Without an ESP32 the node shows "offline". Use the **Presentation assistant** buttons to inject test telemetry, and the AI tab's recordings or laptop microphone to try the real model. Windows users can also use `install.bat` and `start_vanrakshak.bat`.
+
+**Tests:** `cd backend && python -m pytest tests`
+
+**Retrain the detector** (needs ESC-50 from https://github.com/karolpiczak/ESC-50, about 600 MB):
+
+```bash
+pip install -r ml/requirements.txt
+python ml/train_esc50.py --esc50 path/to/ESC-50-master
+```
+
+## Code
+
+```
+firmware/                ESP32 node (MPU6050 accelerometer, INMP441 mic, LoRa)
+backend/app/main.py      FastAPI: telemetry, alerts, WebSocket, /acoustic/* endpoints
+backend/app/acoustic.py  loads the trained detector, classifies audio
+ml/acoustic_features.py  numpy/scipy feature extraction (no heavy audio libraries)
+ml/train_esc50.py        training + 5-fold evaluation + model card
+ml/models/               deployed model and model card
+ml/demo_clips/           held-out ESC-50 fold-5 recordings for the demo (CC BY-NC 3.0)
+dashboard/               Next.js command center
+```
+
+## Data credit
+
+K. J. Piczak, *ESC: Dataset for Environmental Sound Classification*, ACM Multimedia 2015. Licensed CC BY-NC 3.0, so it is for non-commercial use.

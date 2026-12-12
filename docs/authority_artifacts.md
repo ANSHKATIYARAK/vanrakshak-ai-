@@ -1,3 +1,5 @@
+> **Note (Dec 2026):** performance figures in this document (e.g. F1 0.94, 3.8% FPR, ±4.5 m localisation, 37% fewer false positives) were design targets and are **not** backed by an experiment in this repository. For measured results see the main README and `ml/models/model_card.json`.
+
 # VanRakshak-X: Authority Artifacts & Presentation Data
 
 This document contains the core data and visualizations required for SIH posters, research boards, and institutional briefings.
